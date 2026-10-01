@@ -1,0 +1,15 @@
+# Desktop / training / evaluation (x86_64). Install CPU torch first if there is no GPU:
+#   uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+ultralytics==8.4.165      # pinned: fishfinder/tracker.py drives its trackers directly (internal API)
+lap>=0.5.12               # tracker assignment (Ultralytics would otherwise auto-install it at runtime)
+pyyaml
+pandas
+pyarrow                   # Parquet track logs
+pycocotools               # eval/coco_eval.py
+motmetrics                # eval/track_eval.py
+onnx
+onnxruntime
+onnxslim
+ncnn                      # NCNN export / benchmark (Pi 5 CPU backend)
+pnnx
+pytest

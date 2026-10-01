@@ -1,0 +1,11 @@
+# ByteTrack + buffered IoU (C-BIoU): boxes enlarged for association only — for small, fast fish.
+# track_buffer is overwritten at runtime from `tracker.track_buffer_s` × effective FPS.
+tracker_type: bytetrack
+track_high_thresh: 0.35   # fish detections are often 0.3–0.6; 0.5 (Projex) dropped too many
+track_low_thresh: 0.10    # second-stage recovery of occluded / blurred fish
+new_track_thresh: 0.45    # stricter than high_thresh: fewer spurious IDs from reflections
+track_buffer: 60
+match_thresh: 0.8
+fuse_score: True
+iou_buffer: 0.3           # grow each side by 30% of the box size for matching...
+iou_buffer_min_px: 8      # ...and by at least 8 px, so tiny fish still overlap frame to frame

@@ -1,0 +1,14 @@
+# OC-SORT + buffered IoU (C-BIoU) — see bytetrack_fish_buffered.yaml.
+# Candidate for fish, which turn abruptly (breaks ByteTrack's constant-velocity assumption).
+tracker_type: ocsort
+track_high_thresh: 0.35
+track_low_thresh: 0.10
+new_track_thresh: 0.45
+track_buffer: 60
+match_thresh: 0.8
+fuse_score: True
+delta_t: 3
+inertia: 0.2
+use_byte: True            # keep ByteTrack's low-score second pass
+iou_buffer: 0.3
+iou_buffer_min_px: 8

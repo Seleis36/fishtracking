@@ -1,0 +1,12 @@
+# Raspberry Pi 5 (Raspberry Pi OS 64-bit). Create the venv WITH system packages so the apt-installed
+# camera and Hailo bindings are visible:
+#   sudo apt install -y python3-picamera2                # camera (usually preinstalled)
+#   sudo apt install -y hailo-all                        # AI HAT+ (Hailo-8/8L): HailoRT + hailo_platform
+#   (AI HAT+ 2 / Hailo-10H uses its own package — see the Raspberry Pi AI HAT documentation)
+#   python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r requirements-pi.txt
+ultralytics==8.4.165
+lap>=0.5.12
+pyyaml
+pandas
+pyarrow
+ncnn                      # CPU fallback backend when no AI HAT+ is fitted

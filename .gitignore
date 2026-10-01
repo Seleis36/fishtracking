@@ -1,0 +1,10 @@
+.venv/
+runs/
+weights/
+datasets/
+data/
+models/*.pt
+*_ncnn_model/
+*_hailo_model/
+*.onnx
+__pycache__/

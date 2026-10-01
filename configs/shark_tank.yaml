@@ -1,0 +1,58 @@
+# FishFinder edge config — shark tank (13 classes, Roboflow "FishFinderInstantSeg" v1)
+#
+# Species are keyed by the *model's* class names, not by index, so a model with a different
+# class order (e.g. best-obb.pt, which also has "Requin a nez noir") works with the same config.
+
+name: shark_tank
+
+# Every path is relative to this file's directory unless absolute.
+detector:
+  model: ../models/projex_yolo11_obb_v13.pt   # prior Projex best-obb.pt (YOLO11-OBB, 14 classes, trained on v13)
+  imgsz: 640
+  conf: 0.25
+  iou: 0.5
+  # How frames are fitted to the model input. MUST match how the training images were made:
+  #   letterbox — aspect preserved (Roboflow "Fit within", v13, and datasets built with --unstretch)
+  #   stretch   — squashed to imgsz×imgsz (Roboflow "Stretch", raw InstantSeg v1)
+  # best-obb.pt was trained on v13 (fit within) → letterbox.
+  preprocess: letterbox
+  tiles: null            # e.g. "2x2" — SAHI-style tiling for small fish (adds a global pass by default)
+  tile_overlap: 0.15
+  global_pass: true
+  tile_max_obj: 0.25     # with a global pass, tiles only contribute fish smaller than 1/4 of a tile (see ROADMAP S2)
+
+tracker:
+  config: trackers/ocsort_fish_buffered.yaml   # best on both shark clips in the S1 sweep (see docs/ROADMAP.md §6)
+  track_buffer_s: 2.0    # converted to frames using the effective processing FPS
+
+species_vote:
+  window: 40             # last N observations per track
+  min_votes: 5           # observations before a label may be shown
+  min_conf: 0.30         # detections below this confidence do not vote
+  temperature: 0.5       # tempers per-frame evidence (frames are highly correlated)
+  default_threshold: 0.60  # posterior needed to commit to a species
+  switch_margin: 0.25    # hysteresis: new species must beat the current one by this much
+  forget_after_s: 3.0    # keep a lost track's votes this long in case the tracker revives it
+
+# alias: short display name · group: taxonomic fallback when the species is uncertain
+# color: BGR · threshold: optional per-species override of default_threshold
+species:
+  Carang a grosse tete:          {alias: Carangue,          group: null,           color: [0, 140, 255]}
+  Lippu rondeau:                 {alias: Lippu,             group: null,           color: [0, 230, 255]}
+  Merou:                         {alias: Merou,             group: null,           color: [60, 60, 200],  threshold: 0.7}
+  Platax a longues nageoires:    {alias: Platax,            group: null,           color: [200, 60, 200]}
+  Poisson papillon a nez noir:   {alias: Papillon nez noir, group: papillon,       color: [80, 200, 255], threshold: 0.7}
+  Poisson papillon raton laveur: {alias: Papillon raton,    group: papillon,       color: [40, 120, 230]}
+  Poisson-cocher gregaire:       {alias: Cocher,            group: papillon,       color: [230, 230, 230]}
+  Requin Corail:                 {alias: Requin corail,     group: carcharhinidae, color: [255, 200, 0],  threshold: 0.7}
+  Requin a nez noir:             {alias: Requin nez noir,   group: carcharhinidae, color: [255, 160, 60], threshold: 0.7}
+  Requin a pointes noires:       {alias: Pointes noires,    group: carcharhinidae, color: [255, 120, 0]}
+  Requin gris:                   {alias: Requin gris,       group: carcharhinidae, color: [200, 200, 120]}
+  Requin gris de recif:          {alias: Gris de recif,     group: carcharhinidae, color: [170, 170, 90]}
+  Requin nourrice:               {alias: Nourrice,          group: tapis,          color: [80, 200, 80]}
+  Requin zebre:                  {alias: Zebre,             group: tapis,          color: [40, 255, 120]}
+
+groups:
+  papillon: Poisson-papillon sp.       # Chaetodontidae (butterflyfishes, bannerfish)
+  carcharhinidae: Requin sp. (gris)    # requiem sharks — the most confused set
+  tapis: Requin tapis sp.              # carpet sharks (nurse, zebra)
