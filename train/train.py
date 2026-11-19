@@ -104,6 +104,10 @@ def main() -> None:
                         default=None)
     ap.add_argument("--fraction", type=float, default=None, help="train on a fraction of the train split")
     ap.add_argument("--workers", type=int, default=None)
+    ap.add_argument("--weights", help="start from these weights instead of the recipe's pretrained model "
+                                      "(e.g. a pseudo-label pretrain run's best.pt, for fine-tuning)")
+    ap.add_argument("--set", nargs="+", default=[], metavar="KEY=VALUE",
+                    help="any other Ultralytics train argument, e.g. lr0=0.002 warmup_epochs=0 freeze=10")
     a = ap.parse_args()
 
     from ultralytics import YOLO
@@ -117,13 +121,18 @@ def main() -> None:
     for k in list(COMMON) + ["fraction", "workers"]:
         if getattr(a, k, None) is not None:
             args[k] = getattr(a, k)
+    for kv in a.set:
+        k, v = kv.split("=", 1)
+        args[k] = yaml.safe_load(v)
     model_name = args.pop("model")
+    if a.weights:
+        model_name = a.weights
     name = a.name or f"{a.recipe}-{args['imgsz']}"
 
     model = YOLO(model_name)
     model.train(data=str(data), project=a.project, name=name, exist_ok=True, device=a.device, **args)
     best = Path(model.trainer.best)
-    info = {"recipe": a.recipe, "weights": str(best), "data": str(data), "args": args}
+    info = {"recipe": a.recipe, "init": model_name, "weights": str(best), "data": str(data), "args": args}
     (best.parents[1] / "fishfinder_recipe.json").write_text(json.dumps(info, indent=2))
     print(f"\nbest weights: {best}", flush=True)
 

@@ -153,11 +153,25 @@ def main() -> None:
     ap.add_argument("--ratios", type=float, nargs=3, default=[0.70, 0.15, 0.15])
     ap.add_argument("--unstretch", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--test-sessions", nargs="+", default=None, metavar="SESSION",
+                    help="force these recording sessions (e.g. 20250916_1206 IMG_8119, as named in the report) into "
+                         "test; the search then only splits the remaining groups into train/val")
+    ap.add_argument("--remap", nargs="+", default=[], metavar="OLD=NEW",
+                    help="merge classes by name, e.g. 'UNKNOWN=Non identifiee' (the OLD class disappears)")
+    ap.add_argument("--dedupe", action="store_true",
+                    help="the same source frame appears several times: keep the copy with the most labels")
     ap.add_argument("--force", action="store_true", help="overwrite --out")
     a = ap.parse_args()
 
     src, out = Path(a.src), Path(a.out)
-    names = yaml.safe_load((src / "data.yaml").read_text())["names"]
+    src_names = yaml.safe_load((src / "data.yaml").read_text())["names"]
+    src_names = [src_names[i] for i in sorted(src_names)] if isinstance(src_names, dict) else list(src_names)
+    remap = dict(r.split("=", 1) for r in a.remap)
+    for old, new in remap.items():
+        if old not in src_names or new not in src_names:
+            sys.exit(f"--remap {old}={new}: both classes must exist in {src / 'data.yaml'}")
+    names = [n for n in src_names if n not in remap]
+    cls_map = {i: names.index(remap.get(n, n)) for i, n in enumerate(src_names)}
     n_cls = len(names)
 
     # ---------------------------------------------------------------- collect
@@ -165,12 +179,23 @@ def main() -> None:
     for sub in ("train", "valid", "test"):
         for img in sorted((src / sub / "images").glob("*")):
             key = frame_key(img.name)
+            labels = [(cls_map[c], xy) for c, xy in read_labels(src / sub / "labels" / (img.stem + ".txt"))]
             items.append({"img": img, "lbl": src / sub / "labels" / (img.stem + ".txt"), "key": key,
-                          "video": video_of(key), "labels": read_labels(src / sub / "labels" / (img.stem + ".txt"))})
+                          "video": video_of(key), "labels": labels})
     keys = Counter(it["key"] for it in items)
     dup = [k for k, n in keys.items() if n > 1]
-    if dup:
-        sys.exit(f"duplicate source frames in {src}: {dup[:5]} — expected one copy per frame (no offline augmentation)")
+    if dup and a.dedupe:
+        # the same frame uploaded several times (e.g. re-imported batches): keep the most completely labelled copy
+        best_copy = {}
+        for it in items:
+            rank = (len(it["labels"]), it["img"].stat().st_size)
+            if it["key"] not in best_copy or rank > best_copy[it["key"]][0]:
+                best_copy[it["key"]] = (rank, it)
+        print(f"dedupe: {len(items) - len(best_copy)} duplicate copies of {len(dup)} frames dropped")
+        items = [v[1] for v in best_copy.values()]
+    elif dup:
+        sys.exit(f"duplicate source frames in {src}: {dup[:5]} — expected one copy per frame (no offline augmentation); "
+                 f"pass --dedupe to keep the most completely labelled copy")
 
     videos = sorted({it["video"] for it in items if it["video"]})
     sessions = session_map(videos)
@@ -216,7 +241,30 @@ def main() -> None:
 
     web_cls = sum((gcls[g] for g in gimgs if gweb[g]), np.zeros(n_cls))
     best, best_s = None, float("inf")
-    if 3 ** len(groups) <= 200_000:
+    if a.test_sessions:
+        # fixed test: those sessions' groups → test, every other group → train or val
+        want = {s if s.startswith("session:") else f"session:{s}" for s in a.test_sessions}
+        unknown = want - set(sessions.values())
+        if unknown:
+            sys.exit(f"--test-sessions: unknown session(s) {sorted(unknown)}; known: {sorted(set(sessions.values()))}")
+        g_session = {it["group"]: it.get("session") for it in items}
+        forced = [g_session[g] in want for g in groups]
+        free = [i for i, f in enumerate(forced) if not f]
+        tv = ratios[:2] / ratios[:2].sum()
+        ratios = np.array([*ratios[:2], 0.0])  # the score's ratio terms then ignore test
+
+        def expand(sub):
+            full = [2] * len(groups)
+            for i, s in zip(free, sub):
+                full[i] = s
+            return tuple(full)
+
+        if 2 ** len(free) <= 200_000:
+            candidates = (expand(sub) for sub in itertools.product(range(2), repeat=len(free)))
+        else:
+            rng = random.Random(a.seed)
+            candidates = (expand(rng.choices(range(2), weights=tv, k=len(free))) for _ in range(100_000))
+    elif 3 ** len(groups) <= 200_000:
         candidates = itertools.product(range(3), repeat=len(groups))
     else:
         rng = random.Random(a.seed)
@@ -253,10 +301,8 @@ def main() -> None:
         else:
             shutil.copy2(it["img"], dst_img)
             kept_square += a.unstretch
-        if it["lbl"].exists():
-            shutil.copy2(it["lbl"], out / s / "labels" / f"{it['key']}.txt")
-        else:
-            (out / s / "labels" / f"{it['key']}.txt").write_text("")
+        (out / s / "labels" / f"{it['key']}.txt").write_text(
+            "".join(f"{c} " + " ".join(f"{x:.6g}" for x in xy) + "\n" for c, xy in it["labels"]))
         manifest.append({"image": dst_img.name, "split": s, "group": it["group"], "video": it["video"],
                          "source": str(it["img"].relative_to(src)), "aspect": asp})
 
@@ -301,7 +347,8 @@ def main() -> None:
              + (f"; val shares session(s) {', '.join(shared_train_val)} with train (val is only used for early "
                 "stopping; quote **test** numbers)" if shared_train_val else ""),
              f"- un-stretched: {unstretched} images" + (f" ({kept_square} kept as-is: aspect unknown)" if a.unstretch else "")
-             if a.unstretch else "- un-stretched: no (images remain 640×640 stretched → use preprocess: stretch)",
+             if a.unstretch else "- un-stretched: no (images copied as-is; if the source was a Roboflow 'Stretch' "
+                                 "export, use preprocess: stretch)",
              "", "| split | images | instances | small (<32 px @640) | box-only labels | groups |",
              "|---|---|---|---|---|---|"]
     for s in SPLITS:

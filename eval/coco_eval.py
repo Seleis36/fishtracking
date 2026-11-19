@@ -68,7 +68,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
     ap.add_argument("--data", default=str(ROOT / "datasets/shark_tank_v1/data.yaml"))
-    ap.add_argument("--split", default="test", choices=["train", "val", "test"])
+    ap.add_argument("--split", default="test", help="any split key of the data.yaml (train, val, test, test_legacy, ...)")
     ap.add_argument("--imgsz", default=None,
                     help="640 (square) or HxW for a rectangular export, e.g. 384x640 (default: 640; RF-DETR: its training resolution)")
     ap.add_argument("--preprocess", default="letterbox", choices=["letterbox", "stretch"])
@@ -80,6 +80,10 @@ def main() -> None:
     ap.add_argument("--agnostic", action="store_true",
                     help="class-agnostic: score 'is it a fish' only (localisation, ignoring species)")
     ap.add_argument("--exclude", help="regex on image file names to leave out (e.g. frames a model trained on)")
+    ap.add_argument("--ignore-class", nargs="+", default=[], metavar="NAME",
+                    help="class-aware only: fish of these classes (e.g. 'Non identifiee', species unknown) become "
+                         "ignore regions for every class, so no species prediction on them is a hit or a false positive")
+    ap.add_argument("--device", default=None, help="cpu, 0, cuda ...")
     ap.add_argument("--json", help="write metrics JSON here")
     a = ap.parse_args()
 
@@ -90,8 +94,18 @@ def main() -> None:
     if a.agnostic:
         for x in anns:
             x["category_id"] = 1
+    elif a.ignore_class:
+        ign = {i + 1 for i, n in enumerate(names) if n.lower() in {c.lower() for c in a.ignore_class}}
+        keep, crowd = [], []
+        for x in anns:
+            if x["category_id"] in ign:
+                # pycocotools ignores detections matched to iscrowd GT; one copy per class covers any species guess
+                crowd += [dict(x, category_id=k + 1, iscrowd=1) for k in range(len(names))]
+            else:
+                keep.append(x)
+        anns = [dict(x, id=i + 1) for i, x in enumerate(keep + crowd)]
     det = Detector(a.model, imgsz=a.imgsz, conf=a.conf, preprocess=a.preprocess, tiles=a.tiles,
-                   global_pass=not a.no_global, tile_max_obj=a.tile_max_obj)
+                   global_pass=not a.no_global, tile_max_obj=a.tile_max_obj, device=a.device)
     lower = [n.lower() for n in names]  # "Requin corail" (Roboflow seg project) == "Requin Corail" (shark_tank_v1)
     model_to_ds = {mi: lower.index(n.lower()) for mi, n in det.names.items() if n.lower() in lower}
     dropped = sorted(n for n in det.names.values() if n.lower() not in lower)
@@ -134,7 +148,7 @@ def main() -> None:
         prec = ev.eval["precision"]
         per_class = {}
         for k, cat in enumerate(ev.params.catIds):
-            n_gt = sum(1 for x in anns if x["category_id"] == cat)
+            n_gt = sum(1 for x in anns if x["category_id"] == cat and not x["iscrowd"])
             if n_gt == 0:
                 continue
             p = prec[:, :, k, 0, -1]
@@ -145,9 +159,11 @@ def main() -> None:
                 "AP50": round(float(p50[p50 > -1].mean()), 4) if (p50 > -1).any() else 0.0,
             }
 
+    n_ignored = sum(1 for x in anns if x["iscrowd"]) // max(len(names), 1)
+    anns = [x for x in anns if not x["iscrowd"]]
     small = sum(1 for x in anns if x["area"] < 32 ** 2)
     out = {
-        "model": a.model, "split": a.split, "exclude": a.exclude, "agnostic": a.agnostic, "images": len(images), "gt_instances": len(anns),
+        "model": a.model, "split": a.split, "exclude": a.exclude, "agnostic": a.agnostic, "images": len(images), "gt_instances": len(anns), "gt_ignored": n_ignored,
         "gt_small_frac": round(small / max(len(anns), 1), 3),
         "imgsz": det.imgsz, "preprocess": det.preprocess, "tiles": a.tiles, "global_pass": not a.no_global,
         "tile_max_obj": a.tile_max_obj if a.tiles else None,
