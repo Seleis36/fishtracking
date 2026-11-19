@@ -45,6 +45,7 @@ species:
   Poisson papillon raton laveur: {alias: Papillon raton,    group: papillon,       color: [40, 120, 230]}
   Poisson-cocher gregaire:       {alias: Cocher,            group: papillon,       color: [230, 230, 230]}
   Requin Corail:                 {alias: Requin corail,     group: carcharhinidae, color: [255, 200, 0],  threshold: 0.7}
+  Requin corail:                 {alias: Requin corail,     group: carcharhinidae, color: [255, 200, 0],  threshold: 0.7}  # RF-DETR seg project spelling
   Requin a nez noir:             {alias: Requin nez noir,   group: carcharhinidae, color: [255, 160, 60], threshold: 0.7}
   Requin a pointes noires:       {alias: Pointes noires,    group: carcharhinidae, color: [255, 120, 0]}
   Requin gris:                   {alias: Requin gris,       group: carcharhinidae, color: [200, 200, 120]}

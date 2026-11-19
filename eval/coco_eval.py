@@ -31,14 +31,19 @@ sys.path.insert(0, str(ROOT))
 from fishfinder.detector import Detector  # noqa: E402
 
 
-def load_split(data_yaml: Path, split: str):
+def load_split(data_yaml: Path, split: str, exclude: str | None = None):
     d = yaml.safe_load(data_yaml.read_text())
     base = Path(d.get("path") or data_yaml.parent)
     names = d["names"]
     names = [names[i] for i in sorted(names)] if isinstance(names, dict) else list(names)
     img_dir = base / d[split]
     images, anns = [], []
-    for i, img in enumerate(sorted(p for p in img_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})):
+    files = sorted(p for p in img_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
+    if exclude:
+        import re
+
+        files = [p for p in files if not re.search(exclude, p.name)]
+    for i, img in enumerate(files):
         h, w = cv2.imread(str(img)).shape[:2]
         images.append({"id": i, "file_name": str(img), "width": w, "height": h})
         lbl = img_dir.parent / "labels" / (img.stem + ".txt")
@@ -64,24 +69,32 @@ def main() -> None:
     ap.add_argument("--model", required=True)
     ap.add_argument("--data", default=str(ROOT / "datasets/shark_tank_v1/data.yaml"))
     ap.add_argument("--split", default="test", choices=["train", "val", "test"])
-    ap.add_argument("--imgsz", default="640", help="640 (square) or HxW for a rectangular export, e.g. 384x640")
+    ap.add_argument("--imgsz", default=None,
+                    help="640 (square) or HxW for a rectangular export, e.g. 384x640 (default: 640; RF-DETR: its training resolution)")
     ap.add_argument("--preprocess", default="letterbox", choices=["letterbox", "stretch"])
     ap.add_argument("--tiles", default=None, help="e.g. 2x2")
     ap.add_argument("--no-global", action="store_true", help="tiles only, no full-frame pass")
     ap.add_argument("--tile-max-obj", type=float, default=0.25,
                     help="with a global pass, keep tile detections smaller than this fraction of the tile")
     ap.add_argument("--conf", type=float, default=0.001, help="low threshold: AP integrates over all scores")
+    ap.add_argument("--agnostic", action="store_true",
+                    help="class-agnostic: score 'is it a fish' only (localisation, ignoring species)")
+    ap.add_argument("--exclude", help="regex on image file names to leave out (e.g. frames a model trained on)")
     ap.add_argument("--json", help="write metrics JSON here")
     a = ap.parse_args()
 
     from pycocotools.coco import COCO
     from pycocotools.cocoeval import COCOeval
 
-    names, images, anns = load_split(Path(a.data), a.split)
+    names, images, anns = load_split(Path(a.data), a.split, a.exclude)
+    if a.agnostic:
+        for x in anns:
+            x["category_id"] = 1
     det = Detector(a.model, imgsz=a.imgsz, conf=a.conf, preprocess=a.preprocess, tiles=a.tiles,
                    global_pass=not a.no_global, tile_max_obj=a.tile_max_obj)
-    model_to_ds = {mi: names.index(n) for mi, n in det.names.items() if n in names}
-    dropped = sorted(n for n in det.names.values() if n not in names)
+    lower = [n.lower() for n in names]  # "Requin corail" (Roboflow seg project) == "Requin Corail" (shark_tank_v1)
+    model_to_ds = {mi: lower.index(n.lower()) for mi, n in det.names.items() if n.lower() in lower}
+    dropped = sorted(n for n in det.names.values() if n.lower() not in lower)
 
     preds, t = [], []
     det.warmup(shape=(images[0]["height"], images[0]["width"], 3))
@@ -91,13 +104,14 @@ def main() -> None:
         d = det(img)
         t.append(time.perf_counter() - t0)
         for (x1, y1, x2, y2), s, c in zip(d.xyxy, d.conf, d.cls):
-            if int(c) in model_to_ds:
-                preds.append({"image_id": im["id"], "category_id": model_to_ds[int(c)] + 1,
+            if a.agnostic or int(c) in model_to_ds:
+                preds.append({"image_id": im["id"], "category_id": 1 if a.agnostic else model_to_ds[int(c)] + 1,
                               "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)], "score": float(s)})
 
     gt = COCO()
     gt.dataset = {"images": images, "annotations": anns,
-                  "categories": [{"id": i + 1, "name": n} for i, n in enumerate(names)]}
+                  "categories": [{"id": 1, "name": "fish"}] if a.agnostic else
+                      [{"id": i + 1, "name": n} for i, n in enumerate(names)]}
     with contextlib.redirect_stdout(io.StringIO()):
         gt.createIndex()
     keys = ["AP", "AP50", "AP75", "AP_small", "AP_medium", "AP_large",
@@ -125,7 +139,7 @@ def main() -> None:
                 continue
             p = prec[:, :, k, 0, -1]
             p50 = prec[0, :, k, 0, -1]
-            per_class[names[cat - 1]] = {
+            per_class["fish" if a.agnostic else names[cat - 1]] = {
                 "n_gt": n_gt,
                 "AP": round(float(p[p > -1].mean()), 4) if (p > -1).any() else 0.0,
                 "AP50": round(float(p50[p50 > -1].mean()), 4) if (p50 > -1).any() else 0.0,
@@ -133,9 +147,9 @@ def main() -> None:
 
     small = sum(1 for x in anns if x["area"] < 32 ** 2)
     out = {
-        "model": a.model, "split": a.split, "images": len(images), "gt_instances": len(anns),
+        "model": a.model, "split": a.split, "exclude": a.exclude, "agnostic": a.agnostic, "images": len(images), "gt_instances": len(anns),
         "gt_small_frac": round(small / max(len(anns), 1), 3),
-        "imgsz": a.imgsz, "preprocess": a.preprocess, "tiles": a.tiles, "global_pass": not a.no_global,
+        "imgsz": det.imgsz, "preprocess": det.preprocess, "tiles": a.tiles, "global_pass": not a.no_global,
         "tile_max_obj": a.tile_max_obj if a.tiles else None,
         "passes_per_frame": det.passes_per_frame,
         "detect_ms_mean": round(1000 * float(np.mean(t)), 1),
@@ -143,7 +157,7 @@ def main() -> None:
         **stats, "per_class": per_class,
     }
     print(f"\n{a.model}  [{a.split}: {len(images)} images, {len(anns)} fish, {out['gt_small_frac']:.0%} small]  "
-          f"imgsz={a.imgsz} {a.preprocess} tiles={a.tiles or '-'}  {out['detect_ms_mean']} ms/frame (this machine)")
+          f"imgsz={det.imgsz} {det.preprocess} tiles={a.tiles or '-'}{' AGNOSTIC' if a.agnostic else ''}  {out['detect_ms_mean']} ms/frame (this machine)")
     print("  " + "  ".join(f"{k}={stats[k]:.3f}" for k in ("AP", "AP50", "AP_small", "AP_medium", "AP_large",
                                                          "AR100", "AR_small")))
     if per_class:

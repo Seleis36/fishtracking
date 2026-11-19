@@ -12,4 +12,5 @@ onnxruntime
 onnxslim
 ncnn                      # NCNN export / benchmark (Pi 5 CPU backend)
 pnnx
+rfdetr==1.12.1             # RF-DETR backend (Roboflow-trained checkpoints + sidecar .yaml); imported lazily
 pytest
