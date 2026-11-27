@@ -100,6 +100,15 @@ def is_rect(coords: list[float]) -> bool:
     return len(pts) <= 5 and len(np.unique(pts[:, 0])) <= 2 and len(np.unique(pts[:, 1])) <= 2
 
 
+def augmentation_score(path: Path) -> tuple[bool, float]:
+    """(warped, noise) for spotting Roboflow offline-augmented copies of a frame: a rotation / shear leaves
+    black wedges, and salt-and-pepper noise shows as pixels far from their 3×3 median."""
+    g = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    med = cv2.medianBlur(g, 3)
+    noise = float(((g.astype(np.int16) - med) > 80).mean() + ((med.astype(np.int16) - g) > 80).mean())
+    return bool((g < 8).mean() > 0.03), noise
+
+
 def jpeg_size(path: Path) -> tuple[int, int]:
     img = cv2.imread(str(path))
     return img.shape[1], img.shape[0]
@@ -185,14 +194,21 @@ def main() -> None:
     keys = Counter(it["key"] for it in items)
     dup = [k for k, n in keys.items() if n > 1]
     if dup and a.dedupe:
-        # the same frame uploaded several times (e.g. re-imported batches): keep the most completely labelled copy
+        # The same frame uploaded several times: re-imported batches and Roboflow *offline-augmented* copies
+        # (rotated/sheared with black wedges, salt-and-pepper noise, brightness/hue shifts). Keep the least
+        # processed copy (no warp, least noise), then the most completely labelled one. Ranking by labels and
+        # file size alone picked noisy copies on ties (noise inflates JPEG size): 33 frames in shark_tank_v3.
         best_copy = {}
+        multi = set(dup)
         for it in items:
-            rank = (len(it["labels"]), it["img"].stat().st_size)
+            warped, noise = augmentation_score(it["img"]) if it["key"] in multi else (False, 0.0)
+            it["augmented"] = warped or noise > 0.002
+            rank = (not warped, -round(noise, 3), len(it["labels"]))
             if it["key"] not in best_copy or rank > best_copy[it["key"]][0]:
                 best_copy[it["key"]] = (rank, it)
-        print(f"dedupe: {len(items) - len(best_copy)} duplicate copies of {len(dup)} frames dropped")
         items = [v[1] for v in best_copy.values()]
+        print(f"dedupe: {len(keys) and sum(keys.values()) - len(best_copy)} duplicate copies of {len(dup)} frames "
+              f"dropped; {sum(it['augmented'] for it in items)} kept frames only exist as augmented copies")
     elif dup:
         sys.exit(f"duplicate source frames in {src}: {dup[:5]} — expected one copy per frame (no offline augmentation); "
                  f"pass --dedupe to keep the most completely labelled copy")

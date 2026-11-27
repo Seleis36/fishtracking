@@ -1,5 +1,22 @@
 # Distilling a local RF-DETR-Seg teacher into YOLO11n-seg — 2026-11-19
 
+> **Correction 2026-11-27.** The Roboflow project contains offline-augmented copies of many frames (rotated with
+> black wedges, salt-and-pepper noise, brightness/hue shifts). `--dedupe` broke label-count ties by file size, and
+> noise inflates JPEG size, so v3 kept an augmented copy for 33 frames that also exist clean (6 of the 56 test
+> frames, 25 train, 2 val). Fixed in tools/build_dataset.py (prefer the least-processed copy); `shark_tank_v4` =
+> same frames and split, clean copies. Re-scored on the v4 test (`docs/eval_v4.md`), every model gains and the
+> ranking is unchanged:
+>
+> | model | fish AP | fish AP50 | fish AP_small | species mAP |
+> |---|---|---|---|---|
+> | YOLO11n-seg real labels @640 | 0.320 | 0.533 | 0.190 | 0.220 |
+> | YOLO11n-seg distilled s2 @640 | 0.416 | 0.656 | 0.257 | 0.301 |
+> | YOLO11n-seg distilled 960-s2 @960×544 | 0.462 | 0.689 | 0.330 | 0.321 |
+> | teacher RF-DETR-Seg M | 0.485 | 0.738 | 0.325 | 0.360 |
+> | teacher + 2×2 tiles | 0.552 | 0.795 | 0.450 | 0.377 |
+>
+> The numbers below are the original v3 ones.
+
 ## Data and test set
 - Source: Roboflow `quentin-dumont/underwater-fish-detection-segmentation` **v2** (786 images → 578 unique frames after
   dropping re-uploaded duplicates; all polygon labels; `UNKNOWN` merged into `Non identifiee`).
