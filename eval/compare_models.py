@@ -22,10 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(model: str, opts: dict, data: str, split: str, agnostic: bool, out_json: Path, device: str | None) -> dict:
-    if out_json.exists():
+    if out_json.exists() and out_json.with_suffix(".pkl").exists():
         return json.loads(out_json.read_text())
     cmd = [sys.executable, str(ROOT / "eval/coco_eval.py"), "--model", model, "--data", data, "--split", split,
-           "--json", str(out_json)]
+           "--json", str(out_json), "--dump", str(out_json.with_suffix(".pkl"))]
     cmd += ["--agnostic"] if agnostic else ["--ignore-class", "Non identifiee"]
     if device:
         cmd += ["--device", device]
@@ -53,6 +53,8 @@ def main() -> None:
     ap.add_argument("--cache", default=str(ROOT / "runs/eval"), help="per-run JSON cache (delete to recompute)")
     ap.add_argument("--device", default=None)
     ap.add_argument("--out", help="also write the table to this markdown file")
+    ap.add_argument("--bootstrap", type=int, default=0, metavar="N",
+                    help="also run eval/bootstrap.py with N two-level resamples per split × mode (e.g. 1000)")
     a = ap.parse_args()
 
     cache = Path(a.cache)
@@ -86,6 +88,14 @@ def main() -> None:
         lines.append("")
     lines.append("*ms/img: this machine, eval process (GPU if --device), not a deployment latency; "
                  "use eval/bench_latency.py for that.")
+    if a.bootstrap:
+        for split in a.splits:
+            for mode in ("agn", "cls"):
+                dumps = [str(cache / f"{row['model']}__{split}__{mode}.pkl".replace("/", "_")) for row in rows]
+                r = subprocess.run([sys.executable, str(ROOT / "eval/bootstrap.py"), "--data", a.data, "--n",
+                                    str(a.bootstrap), *dumps], capture_output=True, text=True)
+                title = "fish (class-agnostic)" if mode == "agn" else "species"
+                lines += ["", f"#### {split}: bootstrap, {title} AP", "", "```", r.stdout.strip() or r.stderr[-1500:], "```"]
     table = "\n".join(lines)
     print("\n" + table)
     if a.out:

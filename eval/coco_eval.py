@@ -85,6 +85,7 @@ def main() -> None:
                          "ignore regions for every class, so no species prediction on them is a hit or a false positive")
     ap.add_argument("--device", default=None, help="cpu, 0, cuda ...")
     ap.add_argument("--json", help="write metrics JSON here")
+    ap.add_argument("--dump", help="write per-image COCO match results here (.pkl) for eval/bootstrap.py")
     a = ap.parse_args()
 
     from pycocotools.coco import COCO
@@ -144,6 +145,25 @@ def main() -> None:
         with contextlib.redirect_stdout(buf):
             ev.summarize()
         stats = dict(zip(keys, (round(float(x), 4) for x in ev.stats)))
+        if a.dump:
+            # per-image match results (areas all + small, maxDet 100) for eval/bootstrap.py
+            import pickle
+
+            n_area, n_img = len(ev.params.areaRng), len(ev.params.imgIds)
+            keep = ("dtScores", "dtMatches", "dtIgnore", "gtIgnore")
+            per = {}
+            for k, cat in enumerate(ev.params.catIds):
+                for ai, area in ((0, "all"), (1, "small")):
+                    for ii, img_id in enumerate(ev.params.imgIds):
+                        e = ev.evalImgs[k * n_area * n_img + ai * n_img + ii]
+                        if e is not None:
+                            per[(cat, area, img_id)] = {f: np.asarray(e[f]) for f in keep}
+            Path(a.dump).parent.mkdir(parents=True, exist_ok=True)
+            Path(a.dump).write_bytes(pickle.dumps({
+                "cat_ids": list(ev.params.catIds), "img_ids": list(ev.params.imgIds),
+                "iou_thrs": ev.params.iouThrs, "rec_thrs": ev.params.recThrs,
+                "images": {im["id"]: Path(im["file_name"]).name for im in images},
+                "data": str(a.data), "split": a.split, "agnostic": a.agnostic, "eval": per, "stats": stats}))
         # precision: [T iou, R recall, K class, A area, M maxdet]
         prec = ev.eval["precision"]
         per_class = {}

@@ -35,9 +35,11 @@ ROOT = Path(__file__).resolve().parents[1]
 RECIPES = {
     "yolo11n-seg": {"model": "yolo11n-seg.pt", "copy_paste": 0.3},
     "yolo11s-seg": {"model": "yolo11s-seg.pt", "copy_paste": 0.3},
+    "yolo11m-seg": {"model": "yolo11m-seg.pt", "copy_paste": 0.3},
     "yolo11n-obb": {"model": "yolo11n-obb.pt", "derive": "obb"},
     "yolo26n-det": {"model": "yolo26n.pt"},
     "yolo26n-seg": {"model": "yolo26n-seg.pt", "copy_paste": 0.3},
+    "yolo26s-seg": {"model": "yolo26s-seg.pt", "copy_paste": 0.3},
 }
 
 COMMON = dict(

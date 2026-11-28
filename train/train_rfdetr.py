@@ -36,6 +36,10 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--resolution", type=int, default=None, help="default: the variant's (432 for seg-medium)")
     ap.add_argument("--patience", type=int, default=12)
+    ap.add_argument("--weights", default=None, help="start from this checkpoint (e.g. a stage-1 run's .pt) instead "
+                                                    "of the COCO-pretrained weights")
+    ap.add_argument("--resume", default=None, help="continue an interrupted run from its last.ckpt (written every "
+                                                   "epoch); same --out and settings as the original run")
     a = ap.parse_args()
 
     import rfdetr
@@ -46,9 +50,13 @@ def main() -> None:
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     kw = {"resolution": a.resolution} if a.resolution else {}
+    if a.weights:
+        kw["pretrain_weights"] = str(Path(a.weights).resolve())
     model = getattr(rfdetr, VARIANTS[a.variant])(**kw)
     t0 = time.time()
-    model.train(dataset_dir=str(data), dataset_file="yolo", output_dir=str(out), epochs=a.epochs,
+    if a.resume:
+        print(f"resuming from {a.resume}", flush=True)
+    model.train(resume=str(Path(a.resume).resolve()) if a.resume else None,dataset_dir=str(data), dataset_file="yolo", output_dir=str(out), epochs=a.epochs,
                 batch_size=a.batch, grad_accum_steps=a.accum, lr=a.lr, num_workers=a.workers,
                 early_stopping=True, early_stopping_patience=a.patience, class_names=names,
                 tensorboard=False, progress_bar=None, amp_dtype=None if a.amp == "none" else a.amp)
