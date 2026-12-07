@@ -1,0 +1,24 @@
+# Sidecar for rfdetr_seg_small_v1.pt (Roboflow-trained checkpoints carry no class names).
+# Source: Roboflow quentin-dumont/underwater-fish-detection-segmentation v1,
+#         model underwater-fish-detection-segmentation-1-rfdetr-seg-small-t1 (trained 2026-11-17).
+# Class order = the dataset's COCO categories minus "Non identifiee" and "UNKNOWN" (verified by matching
+# predictions to ground truth on the export's valid+test splits). Id 0 is the unused Roboflow superclass.
+arch: rfdetr-seg-small
+num_classes: 14
+resolution: 384
+names:
+  - fish
+  - Carang a grosse tete
+  - Lippu rondeau
+  - Merou
+  - Platax a longues nageoires
+  - Poisson papillon a nez noir
+  - Poisson papillon raton laveur
+  - Poisson-cocher gregaire
+  - Requin a nez noir
+  - Requin a pointes noires
+  - Requin corail
+  - Requin gris
+  - Requin gris de recif
+  - Requin nourrice
+  - Requin zebre

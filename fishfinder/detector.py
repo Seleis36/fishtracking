@@ -150,11 +150,75 @@ def merge_tiled(d: Detections, iou: float = 0.5, contained: float = 0.6) -> Dete
     return d.select(np.flatnonzero(~drop))
 
 
+def rfdetr_sidecar(model: str):
+    """`x.pt` is an RF-DETR checkpoint when `x.yaml` next to it declares `arch: rfdetr-*`."""
+    from pathlib import Path
+
+    p = Path(str(model))
+    meta = p.with_suffix(".yaml")
+    if p.suffix != ".pt" or not meta.exists():
+        return None
+    import yaml
+
+    d = yaml.safe_load(meta.read_text()) or {}
+    return d if str(d.get("arch", "")).startswith("rfdetr") else None
+
+
+class RFDETRModel:
+    """Minimal YOLO-like facade (names / task / ckpt_path) over a Roboflow RF-DETR checkpoint.
+
+    RF-DETR resizes internally (square, `resolution` px) and needs no NMS; masks come back at frame
+    resolution and are turned into outlines like Ultralytics' `masks.xy`.
+    """
+
+    _VARIANTS = {"rfdetr-seg-nano": "RFDETRSegNano", "rfdetr-seg-small": "RFDETRSegSmall",
+                 "rfdetr-seg-medium": "RFDETRSegMedium", "rfdetr-seg-large": "RFDETRSegLarge",
+                 "rfdetr-nano": "RFDETRNano", "rfdetr-small": "RFDETRSmall", "rfdetr-medium": "RFDETRMedium",
+                 "rfdetr-base": "RFDETRBase", "rfdetr-large": "RFDETRLarge"}
+
+    def __init__(self, path: str, meta: dict):
+        import rfdetr
+
+        cls = getattr(rfdetr, self._VARIANTS[meta["arch"]])
+        kw = {"pretrain_weights": str(path), "num_classes": int(meta["num_classes"])}
+        if meta.get("resolution"):
+            kw["resolution"] = int(meta["resolution"])
+        # trust_checkpoint: Roboflow checkpoints pickle an argparse Namespace; only load files you trained
+        self.net = cls(trust_checkpoint=True, **kw)
+        self.ckpt_path = str(path)
+        self.names = dict(enumerate(meta["names"]))
+        self.task = "segment" if "seg" in meta["arch"] else "detect"
+        self.resolution = self.net.model_config.resolution
+
+    def predict(self, image_bgr: np.ndarray, conf: float, shape=None, dedupe_iou: float = 0.8):
+        """shape: (H, W) network input, each a multiple of patch_size × num_windows (24 for seg-small);
+        None = the training resolution (square). A 16:9 shape like (432, 768) avoids squashing the frame."""
+        d = self.net.predict(np.ascontiguousarray(image_bgr[:, :, ::-1]), threshold=conf, shape=shape,
+                             include_source_image=False)
+        if d is None or not len(d):
+            return Detections.empty()
+        xyxy = np.asarray(d.xyxy, np.float32)
+        score = np.asarray(d.confidence, np.float32)
+        cls = np.asarray(d.class_id, int)
+        # DETR top-k is over (query, class) pairs, so one fish can come out twice with two classes.
+        # Keep the best label per near-identical box (Ultralytics' NMS also gives one label per box).
+        keep = _box_nms(xyxy, score, dedupe_iou)
+        polygons = []
+        for i in keep:
+            poly = None
+            if d.mask is not None:
+                cs, _ = cv2.findContours(d.mask[i].astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if cs:
+                    poly = max(cs, key=cv2.contourArea).reshape(-1, 2).astype(np.float32)
+            polygons.append(poly)
+        return Detections(xyxy[keep], score[keep], cls[keep], polygons, np.zeros(len(keep), bool))
+
+
 class Detector:
     def __init__(
         self,
         model: str,
-        imgsz: int = 640,
+        imgsz: int | str | tuple | None = None,
         conf: float = 0.25,
         iou: float = 0.5,
         preprocess: str = "letterbox",
@@ -166,11 +230,19 @@ class Detector:
         device: str | None = None,
         task: str | None = None,
     ):
-        from ultralytics import YOLO
+        meta = rfdetr_sidecar(model)
+        self.backend = "rfdetr" if meta else "ultralytics"
+        if meta:
+            self.model = RFDETRModel(model, meta)
+            preprocess = "native"  # RF-DETR resizes internally (no letterbox); default input = training resolution
+            imgsz = self.model.resolution if imgsz is None else imgsz
+        else:
+            imgsz = 640 if imgsz is None else imgsz
+            from ultralytics import YOLO
 
-        if preprocess not in ("letterbox", "stretch"):
-            raise ValueError(f"preprocess must be 'letterbox' or 'stretch', got {preprocess!r}")
-        self.model = YOLO(model, task=task)
+            if preprocess not in ("letterbox", "stretch"):
+                raise ValueError(f"preprocess must be 'letterbox' or 'stretch', got {preprocess!r}")
+            self.model = YOLO(model, task=task)
         self.names: dict[int, str] = dict(self.model.names)
         self.task = self.model.task
         self.imgsz = parse_imgsz(imgsz)
@@ -186,6 +258,8 @@ class Detector:
     @classmethod
     def from_config(cls, cfg, **overrides) -> Detector:
         d = dict(cfg.detector)
+        if rfdetr_sidecar(overrides.get("model") or cfg.resolve(d.get("model"))) and overrides.get("imgsz") is None:
+            d.pop("imgsz", None)  # the config's YOLO imgsz does not apply; use the checkpoint's resolution
         d.update({k: v for k, v in overrides.items() if v is not None})
         d["model"] = cfg.resolve(d["model"]) if not overrides.get("model") else d["model"]
         keys = ("model", "imgsz", "conf", "iou", "preprocess", "tiles", "tile_overlap", "global_pass",
@@ -223,6 +297,10 @@ class Detector:
         return merge_tiled(Detections.concat(parts), iou=self.iou)
 
     def _predict(self, image: np.ndarray) -> Detections:
+        if self.backend == "rfdetr":
+            sz = self.imgsz
+            shape = None if sz == self.model.resolution else (sz if isinstance(sz, tuple) else (sz, sz))
+            return self.model.predict(image, self.conf, shape=shape)
         h, w = image.shape[:2]
         sx = sy = 1.0
         th, tw = self.imgsz if isinstance(self.imgsz, tuple) else (self.imgsz, self.imgsz)

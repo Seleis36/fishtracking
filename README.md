@@ -10,7 +10,7 @@ roadmap in [`docs/ROADMAP.md`](docs/ROADMAP.md): read that first for the why.
 configs/shark_tank.yaml        classes → alias / colour / taxonomic group, detector + tracker + vote settings
 configs/trackers/*.yaml        ByteTrack, OC-SORT, BoT-SORT (GMC off), and *_buffered = buffered IoU for small fish
 fishfinder/                    the pipeline
-  detector.py                  one Detector for .pt / .onnx / *_ncnn_model / *_hailo_model; stretch|letterbox; tiling
+  detector.py                  one Detector for .pt / .onnx / *_ncnn_model / *_hailo_model / RF-DETR .pt + sidecar .yaml; tiling
   tracker.py                   standalone adapter over Ultralytics' trackers (works with tiled/merged detections)
   species.py                   per-track Bayesian species vote, pending state, hysteresis, group fallback
   sources.py                   video/webcam, image folder, Pi camera (lores + main dual stream), latest-frame reader
@@ -67,6 +67,11 @@ python tools/export_models.py --model best.pt --format hailo --arch hailo8 \
 # 6. latency, same command on the desktop and on the Pi
 .venv/bin/python eval/bench_latency.py --models best.pt best_ncnn_model --tiles none 2x2
 ```
+
+**RF-DETR (Roboflow-trained).** Put the checkpoint at `weights/rfdetr/<name>.pt` next to a `<name>.yaml` sidecar
+(`arch`, `num_classes`, `resolution`, `names`; see `weights/rfdetr/rfdetr_seg_small_v1.yaml`) and pass it as `--model`.
+Download the weights with the Roboflow MCP / API (`models_weights_download_url`). Results vs the YOLO models:
+[`docs/RFDETR_COMPARISON.md`](docs/RFDETR_COMPARISON.md).
 
 **`preprocess` must match the training images.** Models trained on `--unstretch` datasets, or on
 Roboflow "Fit within" exports like v13 / `best-obb.pt`, use `letterbox`. Models trained on raw Roboflow
