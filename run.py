@@ -33,6 +33,12 @@ def main() -> None:
     ap.add_argument("--preprocess", choices=["letterbox", "stretch"])
     ap.add_argument("--tiles", help="e.g. 2x2 (SAHI-style tiling); 'none' to disable")
     ap.add_argument("--tracker", help="tracker yaml (default from config)")
+    ap.add_argument("--coast-s", type=float, help="override tracker coasting duration in seconds (0 to disable)")
+    ap.add_argument("--smooth-alpha", type=float, help="override alpha-beta box smoothing (1.0 = raw, lower = smoother)")
+    ap.add_argument("--no-smooth", action="store_true",
+                    help="disable track coasting and box smoothing (raw tracker output, for A/B comparison)")
+    ap.add_argument("--no-low-conf-recovery", action="store_true",
+                    help="do not lower detector conf to tracker.track_low_thresh for 2nd-stage recovery")
     ap.add_argument("--stride", type=int, default=1, help="process every Nth frame of a file")
     ap.add_argument("--max-frames", type=int)
     ap.add_argument("--realtime", action="store_true",
@@ -47,15 +53,24 @@ def main() -> None:
     a = ap.parse_args()
 
     cfg = load_config(a.config)
-    det = Detector.from_config(cfg, model=a.model, imgsz=a.imgsz, conf=a.conf, preprocess=a.preprocess,
+    src = open_source(a.source, stride=a.stride, max_frames=a.max_frames)
+    fps = src.fps / (a.stride if not src.live else 1)
+
+    coast_s = 0.0 if a.no_smooth else a.coast_s
+    smooth_alpha = 1.0 if a.no_smooth else a.smooth_alpha
+    tracker = Tracker.from_config(cfg, fps=fps, config_path=a.tracker, coast_s=coast_s, smooth_alpha=smooth_alpha)
+
+    eff_conf = a.conf
+    if eff_conf is None and not a.no_low_conf_recovery and cfg.tracker.get("use_low_conf_recovery", True):
+        low = getattr(tracker.args, "track_low_thresh", None)
+        if low is not None:
+            eff_conf = min(float(cfg.detector.get("conf", 0.25)), float(low))
+
+    det = Detector.from_config(cfg, model=a.model, imgsz=a.imgsz, conf=eff_conf, preprocess=a.preprocess,
                                tiles=a.tiles)
     if a.det_cache:
         det = CachedDetector(det, a.det_cache)
-    src = open_source(a.source, stride=a.stride, max_frames=a.max_frames)
-    fps = src.fps / (a.stride if not src.live else 1)
     frames = LatestFrameReader(src, pace=not src.live) if (a.realtime or src.live) else src
-
-    tracker = Tracker.from_config(cfg, fps=fps, config_path=a.tracker)
     names = [det.names[i] for i in sorted(det.names)]
     voter = TrackSpeciesVoter.from_config(cfg, names, fps=fps)
 
@@ -74,9 +89,10 @@ def main() -> None:
     unknown = [n for n in names if n not in cfg.species]
     if unknown:
         print(f"note: model classes without config metadata (shown by raw name): {unknown}")
-    print(f"model={det.model.ckpt_path or a.model} task={det.task} imgsz={det.imgsz} preprocess={det.preprocess} "
-          f"tiles={det.tiles} passes/frame={det.passes_per_frame} tracker={tracker.type} "
-          f"(buffer {tracker.args.track_buffer} frames @ {fps:.1f} FPS)")
+    print(f"model={det.model.ckpt_path or a.model} task={det.task} imgsz={det.imgsz} conf={det.conf} "
+          f"preprocess={det.preprocess} tiles={det.tiles} passes/frame={det.passes_per_frame} tracker={tracker.type} "
+          f"(buffer {tracker.args.track_buffer}f, coast {tracker.smoother.max_coast_frames}f, "
+          f"smooth α={tracker.smoother.smooth_alpha:.2f} @ {fps:.1f} FPS)")
     w, h = src.size
     if not (a.det_cache and Path(a.det_cache).exists()):
         det.warmup(shape=(h, w, 3))  # first calls include model fusing / graph setup; keep them out of the timings

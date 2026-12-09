@@ -85,6 +85,12 @@ class TrackSpeciesVoter:
         if conf >= self.min_conf and class_name in self.index:
             t.obs.append((self.index[class_name], float(conf)))
 
+    def touch(self, track_id: int, frame: int) -> None:
+        """Keep a coasted/predicted track alive without injecting a synthetic species vote."""
+        t = self._tracks.get(track_id)
+        if t is not None:
+            t.last_seen = frame
+
     def prune(self, frame: int) -> None:
         """Forget tracks unseen for longer than forget_after frames."""
         stale = [tid for tid, t in self._tracks.items() if frame - t.last_seen > self.forget_after]

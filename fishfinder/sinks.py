@@ -16,7 +16,7 @@ import numpy as np
 from .config import PENDING_COLOR, TankConfig
 
 LOG_COLUMNS = ["frame", "t", "track_id", "raw_class", "conf", "species", "species_p", "is_group",
-               "x1", "y1", "x2", "y2", "cx", "cy", "area", "frame_w", "frame_h"]
+               "x1", "y1", "x2", "y2", "cx", "cy", "area", "frame_w", "frame_h", "predicted"]
 
 
 class TrackLogger:
@@ -29,14 +29,16 @@ class TrackLogger:
     def write(self, frame, tracked, ids, labels, names) -> None:
         h, w = frame.image.shape[:2]
         cents, areas = tracked.centroids(), tracked.areas()
+        pred = tracked.predicted
         for i, tid in enumerate(ids):
             lab = labels[i]
             x1, y1, x2, y2 = tracked.xyxy[i]
+            is_pred = bool(pred[i]) if pred is not None else False
             self.rows.append((frame.index, round(frame.t, 4), int(tid), names[int(tracked.cls[i])],
                               round(float(tracked.conf[i]), 4), lab.name, round(lab.posterior, 4), lab.is_group,
                               round(float(x1), 1), round(float(y1), 1), round(float(x2), 1), round(float(y2), 1),
                               round(float(cents[i, 0]), 1), round(float(cents[i, 1]), 1), round(float(areas[i]), 1),
-                              w, h))
+                              w, h, is_pred))
 
     def close(self) -> None:
         import pandas as pd

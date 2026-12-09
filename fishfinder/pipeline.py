@@ -19,6 +19,7 @@ from .species import SpeciesLabel
 class RunStats:
     frames: int = 0
     detections: int = 0
+    coasted: int = 0
     wall_s: float = 0.0
     stage_ms: dict[str, list] = field(default_factory=lambda: {"detect": [], "track": [], "vote": [], "sinks": []})
     confs: list = field(default_factory=list)
@@ -28,6 +29,7 @@ class RunStats:
     def summary(self) -> dict:
         s = {"frames": self.frames, "throughput_fps": round(self.frames / self.wall_s, 2) if self.wall_s else 0.0,
              "detections_per_frame": round(self.detections / max(self.frames, 1), 2),
+             "coasted_per_frame": round(self.coasted / max(self.frames, 1), 2),
              "unique_track_ids": len(self.track_ids),
              "mean_detection_conf": round(float(np.mean(self.confs)), 3) if self.confs else None,
              "dropped_frames": self.dropped}
@@ -56,8 +58,13 @@ class Pipeline:
             tracked, ids = self.tracker.update(dets, frame.image)
             t2 = time.perf_counter()
             labels: list[SpeciesLabel] = []
+            pred = tracked.predicted
             for i, tid in enumerate(ids):
-                self.voter.update(int(tid), self.names[int(tracked.cls[i])], float(tracked.conf[i]), frame.index)
+                if pred is not None and bool(pred[i]):
+                    if hasattr(self.voter, "touch"):
+                        self.voter.touch(int(tid), frame.index)
+                else:
+                    self.voter.update(int(tid), self.names[int(tracked.cls[i])], float(tracked.conf[i]), frame.index)
                 labels.append(self.voter.label(int(tid), frame.index))
             self.voter.prune(frame.index)
             t3 = time.perf_counter()
@@ -71,6 +78,7 @@ class Pipeline:
 
             st.frames += 1
             st.detections += len(dets)
+            st.coasted += int(pred.sum()) if pred is not None and len(pred) else 0
             st.confs.extend(dets.conf.tolist())
             st.track_ids.update(int(i) for i in ids)
             for k, a, b in (("detect", t0, t1), ("track", t1, t2), ("vote", t2, t3), ("sinks", t3, t4)):

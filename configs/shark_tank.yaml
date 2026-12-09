@@ -24,6 +24,12 @@ detector:
 tracker:
   config: trackers/ocsort_fish_buffered.yaml   # best on both shark clips in the S1 sweep (see docs/ROADMAP.md §6)
   track_buffer_s: 2.0    # converted to frames using the effective processing FPS
+  use_low_conf_recovery: true  # align detector conf floor with tracker's track_low_thresh (0.10) for ByteTrack 2nd pass
+  coast_s: 0.50          # smoothly predict confirmed tracks across brief missed detections (0 to disable)
+  coast_min_hits: 3      # real detections required before a track is allowed to coast
+  coast_damping: 0.88    # per-frame velocity decay during coasting so stopped/hidden fish settle gently
+  smooth_alpha: 0.60     # alpha-beta box/centroid smoothing (1.0 = raw, lower = smoother; zero lag on steady motion)
+  vel_alpha: 0.40        # EMA smoothing on per-track velocity estimate
 
 species_vote:
   window: 40             # last N observations per track

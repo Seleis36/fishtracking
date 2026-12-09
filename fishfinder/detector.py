@@ -27,6 +27,11 @@ class Detections:
     cls: np.ndarray         # (N,) int, index into Detector.names
     polygons: list          # per detection: (K, 2) float32 outline in frame pixels (mask or OBB), or None
     edge_cut: np.ndarray    # (N,) bool, touches an interior tile border (possibly truncated)
+    predicted: np.ndarray | None = None  # (N,) bool, True when coasted/predicted by tracker across a short gap
+
+    def __post_init__(self) -> None:
+        if self.predicted is None:
+            self.predicted = np.zeros(len(self.conf), bool)
 
     def __len__(self) -> int:
         return len(self.conf)
@@ -34,7 +39,7 @@ class Detections:
     @staticmethod
     def empty() -> Detections:
         return Detections(np.zeros((0, 4), np.float32), np.zeros(0, np.float32), np.zeros(0, int), [],
-                          np.zeros(0, bool))
+                          np.zeros(0, bool), np.zeros(0, bool))
 
     @staticmethod
     def concat(items: list[Detections]) -> Detections:
@@ -47,12 +52,13 @@ class Detections:
             np.concatenate([d.cls for d in items]).astype(int),
             [p for d in items for p in d.polygons],
             np.concatenate([d.edge_cut for d in items]),
+            np.concatenate([d.predicted for d in items]),
         )
 
     def select(self, idx) -> Detections:
         idx = np.asarray(idx, dtype=int)
         return Detections(self.xyxy[idx], self.conf[idx], self.cls[idx], [self.polygons[i] for i in idx],
-                          self.edge_cut[idx])
+                          self.edge_cut[idx], self.predicted[idx])
 
     def centroids(self) -> np.ndarray:
         """Outline centroid when available (steadier than the box centre for curved fish), else box centre."""

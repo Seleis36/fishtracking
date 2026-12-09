@@ -11,7 +11,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from build_dataset import is_rect, session_map, video_of  # noqa: E402
 from fishfinder.detector import Detections, merge_tiled, parse_tiles, tile_grid  # noqa: E402
+from fishfinder.pipeline import Pipeline  # noqa: E402
+from fishfinder.sources import Frame  # noqa: E402
 from fishfinder.species import TrackSpeciesVoter  # noqa: E402
+from fishfinder.tracker import TrackSmoother  # noqa: E402
+from render_tracks import interpolate_gaps, smooth_tracks  # noqa: E402
 
 NAMES = ["Requin gris", "Requin gris de recif", "Lippu rondeau", "Merou"]
 GROUPS = {"Requin gris": "carcharhinidae", "Requin gris de recif": "carcharhinidae"}
@@ -111,3 +115,117 @@ def test_session_grouping():
 def test_rect_label_detection():
     assert is_rect([0.1, 0.1, 0.3, 0.1, 0.3, 0.2, 0.1, 0.2])
     assert not is_rect([0.1, 0.1, 0.3, 0.12, 0.35, 0.2, 0.2, 0.25, 0.1, 0.2])
+
+
+def test_track_smoother_coasts_confirmed_track_and_damps():
+    sm = TrackSmoother(max_coast_frames=3, coast_min_hits=3, coast_damping=0.8, smooth_alpha=0.6, vel_alpha=0.5)
+    # 3 real frames moving +10 px/frame in x
+    for k in range(3):
+        x = 100.0 + 10.0 * k
+        poly = np.array([[x, 100], [x + 40, 100], [x + 40, 120], [x, 120]], np.float32)
+        d = Detections(np.array([[x, 100, x + 40, 120]], np.float32), np.array([0.8], np.float32),
+                       np.array([1]), [poly], np.array([False]))
+        out, ids = sm.update(d, np.array([7]), (720, 1280))
+        assert ids.tolist() == [7] and not out.predicted[0]
+
+    # 3 missed frames: should coast smoothly forward with damped velocity, marked predicted=True
+    xs = []
+    for _ in range(3):
+        out, ids = sm.update(Detections.empty(), np.zeros(0, int), (720, 1280))
+        assert ids.tolist() == [7] and bool(out.predicted[0])
+        xs.append(float((out.xyxy[0, 0] + out.xyxy[0, 2]) * 0.5))
+        assert out.polygons[0] is not None
+    assert xs[0] < xs[1] < xs[2]
+    assert (xs[2] - xs[1]) < (xs[1] - xs[0])  # velocity is damped
+
+    # 4th missed frame exceeds max_coast_frames -> stops emitting
+    out, ids = sm.update(Detections.empty(), np.zeros(0, int), (720, 1280))
+    assert len(ids) == 0
+
+
+def test_track_smoother_does_not_coast_unconfirmed_or_exiting_track():
+    sm = TrackSmoother(max_coast_frames=4, coast_min_hits=3, smooth_alpha=0.6)
+    # Only 2 hits -> must not coast
+    for k in range(2):
+        d = _dets([[200 + 5 * k, 200, 240 + 5 * k, 220]], [0.7], [False])
+        sm.update(d, np.array([1]), (720, 1280))
+    out, ids = sm.update(Detections.empty(), np.zeros(0, int), (720, 1280))
+    assert len(ids) == 0
+
+    # Confirmed track moving off the right edge -> stops coasting at border
+    for k in range(3):
+        x = 1230.0 + 15.0 * k
+        d = _dets([[x, 200, x + 20, 220]], [0.8], [False])
+        sm.update(d, np.array([2]), (720, 1280))
+    out, ids = sm.update(Detections.empty(), np.zeros(0, int), (720, 1280))
+    assert len(ids) == 0
+
+
+def test_track_smoother_zero_lag_and_jitter_reduction():
+    sm = TrackSmoother(max_coast_frames=0, smooth_alpha=0.5, vel_alpha=0.5)
+    # Steady velocity: zero lag after initialization
+    for k in range(6):
+        x = 100.0 + 10.0 * k
+        d = _dets([[x, 200, x + 40, 220]], [0.9], [False])
+        out, _ = sm.update(d, np.array([1]), (720, 1280))
+    cx = float((out.xyxy[0, 0] + out.xyxy[0, 2]) * 0.5)
+    assert abs(cx - 170.0) < 0.5
+
+    # Single noisy spike (+20 px) is attenuated by smooth_alpha
+    d_noisy = _dets([[160 + 20, 200, 200 + 20, 220]], [0.9], [False])
+    out, _ = sm.update(d_noisy, np.array([1]), (720, 1280))
+    cx_noisy = float((out.xyxy[0, 0] + out.xyxy[0, 2]) * 0.5)
+    assert 185.0 < cx_noisy < 195.0  # attenuated vs raw 200.0
+
+
+def test_pipeline_does_not_vote_on_coasted_frames():
+    class _Det:
+        names = {0: "Lippu rondeau"}
+        def __call__(self, img):
+            return Detections.empty()
+
+    class _Trk:
+        def __init__(self):
+            self.n = 0
+        def update(self, dets, img):
+            self.n += 1
+            pred = self.n > 3
+            return (
+                Detections(np.array([[10, 10, 50, 30]], np.float32), np.array([0.85], np.float32),
+                           np.array([0]), [None], np.array([False]), np.array([pred])),
+                np.array([42]),
+            )
+
+    seen_labels = []
+    class _Sink:
+        def write(self, frame, tracked, ids, labels, names):
+            seen_labels.append((bool(tracked.predicted[0]), labels[0].name))
+        def close(self):
+            pass
+
+    v = voter(min_votes=3)
+    frames = [Frame(np.zeros((64, 64, 3), np.uint8), i, i / 10.0) for i in range(6)]
+    stats = Pipeline(_Det(), _Trk(), v, [_Sink()]).run(frames)
+    assert len(v._tracks[42].obs) == 3  # 3 real frames only; 3 coasted frames did NOT vote
+    assert stats.coasted == 3
+    assert all(name == "Lippu rondeau" for is_pred, name in seen_labels if is_pred)
+
+
+def test_render_interpolate_gaps_and_smooth():
+    import pandas as pd
+
+    df = pd.DataFrame([
+        {"frame": 0, "t": 0.0, "track_id": 1, "species": "Merou", "is_group": False,
+         "x1": 100.0, "y1": 50.0, "x2": 140.0, "y2": 70.0, "cx": 120.0, "cy": 60.0, "area": 800.0},
+        {"frame": 2, "t": 0.2, "track_id": 1, "species": "Merou", "is_group": False,
+         "x1": 120.0, "y1": 50.0, "x2": 160.0, "y2": 70.0, "cx": 140.0, "cy": 60.0, "area": 800.0},
+        {"frame": 1, "t": 0.1, "track_id": 2, "species": "Merou", "is_group": False,
+         "x1": 300.0, "y1": 50.0, "x2": 340.0, "y2": 70.0, "cx": 320.0, "cy": 60.0, "area": 800.0},
+    ])
+    filled = interpolate_gaps(df, max_gap_steps=5)
+    t1 = filled[filled["track_id"] == 1].sort_values("frame")
+    assert t1["frame"].tolist() == [0, 1, 2]
+    assert abs(float(t1.iloc[1]["cx"]) - 130.0) < 1e-6
+
+    sm = smooth_tracks(t1, alpha=0.5)
+    assert len(sm) == 3

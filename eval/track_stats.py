@@ -37,22 +37,49 @@ def stats(df: pd.DataFrame) -> dict:
     life = per_track["t"].agg(lambda s: s.max() - s.min()) + dt
     concurrent = df.groupby("frame").size().reindex(frames.index, fill_value=0)
 
-    # detector-level class flicker inside a track
-    maj = per_track["raw_class"].agg(lambda s: s.value_counts().idxmax())
-    flicker = float((df["raw_class"] != df["track_id"].map(maj)).mean())
+    # detector-level class flicker inside a track (real detections only, not coasted frames)
+    has_pred = "predicted" in df.columns
+    real_df = df[~df["predicted"].astype(bool)] if has_pred else df
+    real_per_track = real_df.groupby("track_id")
+    maj = real_per_track["raw_class"].agg(lambda s: s.value_counts().idxmax()) if not real_df.empty else pd.Series(dtype=str)
+    flicker = float((real_df["raw_class"] != real_df["track_id"].map(maj)).mean()) if not real_df.empty else 0.0
 
-    # committed label changes along each track (pending rows ignored)
+    # committed label changes + continuity / smoothness metrics along each track
+    frame_pos = {int(f): i for i, f in enumerate(frames.index)}
     flips = []
+    gap_count = 0
+    gap_frames = 0
+    span_frames = 0
+    jitters = []
     for _, g in per_track:
-        lab = g.sort_values("frame")["species"].dropna()
+        g = g.sort_values("frame")
+        lab = g["species"].dropna()
         lab = lab[lab != ""]
         flips.append(int((lab.values[1:] != lab.values[:-1]).sum()) if len(lab) > 1 else 0)
+
+        pos = np.array([frame_pos[int(f)] for f in g["frame"].values], dtype=int)
+        if len(pos) > 1:
+            diffs = np.diff(pos)
+            miss = diffs - 1
+            gap_count += int((miss > 0).sum())
+            gap_frames += int(miss[miss > 0].sum())
+            span_frames += int(pos[-1] - pos[0] + 1)
+        else:
+            span_frames += 1
+
+        if len(pos) >= 3 and "cx" in g.columns and "cy" in g.columns:
+            pts = g[["cx", "cy"]].to_numpy(dtype=float)
+            consec = (pos[1:-1] - pos[:-2] == 1) & (pos[2:] - pos[1:-1] == 1)
+            if consec.any():
+                accel = pts[2:][consec] - 2.0 * pts[1:-1][consec] + pts[:-2][consec]
+                jitters.extend(np.linalg.norm(accel, axis=1).tolist())
     flips = np.array(flips)
 
     minutes = duration / 60
     labelled = df[df["species"].notna() & (df["species"] != "") & (~df["is_group"].astype(bool))]
     maxn = (labelled.groupby(["frame", "species"]).size().groupby("species").max().sort_values(ascending=False)
             if not labelled.empty else pd.Series(dtype=int))
+    coasted_frac = float(df["predicted"].astype(bool).mean()) if has_pred else 0.0
     return {
         "duration_s": round(duration, 1),
         "processed_frames": int(len(frames)),
@@ -64,6 +91,10 @@ def stats(df: pd.DataFrame) -> dict:
         "track_life_s_median": round(float(life.median()), 2),
         "track_life_s_p90": round(float(life.quantile(0.9)), 2),
         "short_tracks_lt_1s": round(float((life < 1.0).mean()), 3),
+        "track_gaps": int(gap_count),
+        "gap_frames_pct": round(100.0 * gap_frames / max(span_frames, 1), 2),
+        "coasted_frac": round(coasted_frac, 3),
+        "centroid_jitter_px": round(float(np.median(jitters)), 2) if jitters else None,
         "raw_class_flicker": round(flicker, 3),
         "rows_pending": round(float((df["species"].isna() | (df["species"] == "")).mean()), 3),
         "rows_group_label": round(float(df["is_group"].astype(bool).mean()), 3),
